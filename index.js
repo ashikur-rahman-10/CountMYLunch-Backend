@@ -753,45 +753,52 @@ app.post("/meals/on", async (req, res) => {
 
         const now = new Date();
 
-        // =====================================
-        // 11:00 PM DEADLINE
-        // =====================================
+        // ==========================================
+        // TODAY'S 11:00 PM DEADLINE
+        // ==========================================
 
-        if (now.getHours() >= 23) {
+        const deadline = new Date(
+            now.getFullYear(),
+            now.getMonth(),
+            now.getDate(),
+            23,
+            0,
+            0,
+            0
+        );
+
+        if (now >= deadline) {
             return res.status(400).send({
                 success: false,
+                deadlinePassed: true,
                 message:
-                    "Meal change time is over. You can only manage tomorrow's meal before 11:00 PM.",
+                    "Today's meal change deadline has passed. You can manage the next day's meal after midnight.",
             });
         }
 
-        // =====================================
-        // TARGET DATE = TOMORROW
-        // =====================================
+        // ==========================================
+        // TARGET = TOMORROW
+        // ==========================================
 
-        const targetDate = new Date(
+        const startOfTomorrow = new Date(
             now.getFullYear(),
             now.getMonth(),
             now.getDate() + 1
         );
 
-        const startOfTargetDay = new Date(
-            targetDate.getFullYear(),
-            targetDate.getMonth(),
-            targetDate.getDate()
+        const startOfDayAfterTomorrow = new Date(
+            now.getFullYear(),
+            now.getMonth(),
+            now.getDate() + 2
         );
 
-        const startOfDayAfterTarget = new Date(
-            targetDate.getFullYear(),
-            targetDate.getMonth(),
-            targetDate.getDate() + 1
-        );
-
-        // =====================================
+        // ==========================================
         // FRIDAY CHECK
-        // =====================================
+        // ==========================================
 
-        if (targetDate.getDay() === 5) {
+        const isFriday = startOfTomorrow.getDay() === 5;
+
+        if (isFriday) {
             return res.status(400).send({
                 success: false,
                 isHoliday: true,
@@ -801,15 +808,15 @@ app.post("/meals/on", async (req, res) => {
             });
         }
 
-        // =====================================
+        // ==========================================
         // ADMIN HOLIDAY CHECK
-        // =====================================
+        // ==========================================
 
         const holidayDate =
-            `${targetDate.getFullYear()}-${String(
-                targetDate.getMonth() + 1
+            `${startOfTomorrow.getFullYear()}-${String(
+                startOfTomorrow.getMonth() + 1
             ).padStart(2, "0")}-${String(
-                targetDate.getDate()
+                startOfTomorrow.getDate()
             ).padStart(2, "0")}`;
 
         const holiday = await holidayCollection.findOne({
@@ -822,14 +829,13 @@ app.post("/meals/on", async (req, res) => {
                 isHoliday: true,
                 isFriday: false,
                 holidayName: holiday.name,
-                message:
-                    `${holiday.name} is a holiday. Tomorrow's meal cannot be turned on.`,
+                message: `${holiday.name} is a holiday. Tomorrow's meal cannot be turned on.`,
             });
         }
 
-        // =====================================
+        // ==========================================
         // PROFILE CHECK
-        // =====================================
+        // ==========================================
 
         if (!user.profileCompleted) {
             return res.status(400).send({
@@ -838,10 +844,6 @@ app.post("/meals/on", async (req, res) => {
                     "Please complete your profile first.",
             });
         }
-
-        // =====================================
-        // DESIGNATION CHECK
-        // =====================================
 
         if (!user.designationId) {
             return res.status(400).send({
@@ -865,16 +867,16 @@ app.post("/meals/on", async (req, res) => {
             });
         }
 
-        // =====================================
-        // CHECK TOMORROW'S EXISTING MEAL
-        // =====================================
+        // ==========================================
+        // FIND TOMORROW'S MEAL
+        // ==========================================
 
         const existingMeal =
             await mealCollection.findOne({
                 email,
                 date: {
-                    $gte: startOfTargetDay,
-                    $lt: startOfDayAfterTarget,
+                    $gte: startOfTomorrow,
+                    $lt: startOfDayAfterTomorrow,
                 },
             });
 
@@ -910,33 +912,24 @@ app.post("/meals/on", async (req, res) => {
             return res.send({
                 success: true,
                 message:
-                    "Tomorrow's meal turned ON.",
+                    "Tomorrow's meal turned ON successfully.",
                 meal: updatedMeal,
             });
         }
 
-        // =====================================
+        // ==========================================
         // CREATE TOMORROW'S MEAL
-        // =====================================
+        // ==========================================
 
         const meal = {
             email,
             userId: user._id,
-
-            // IMPORTANT:
-            // Meal belongs to TOMORROW
-            date: startOfTargetDay,
-
+            date: startOfTomorrow,
             mealType: "Lunch",
-
             mealRate:
                 Number(designation.mealRate) || 60,
-
-            designationId:
-                user.designationId,
-
+            designationId: user.designationId,
             status: "on",
-
             createdAt: new Date(),
             updatedAt: new Date(),
         };
@@ -970,101 +963,114 @@ app.post("/meals/on", async (req, res) => {
     }
 });
 
-app.get(
-    "/meals/tomorrow/:email",
-    async (req, res) => {
-        try {
-            const email = req.params.email;
+app.get("/meals/tomorrow/:email", async (req, res) => {
+    try {
+        const { email } = req.params;
 
-            const now = new Date();
+        const now = new Date();
 
-            // =====================================
-            // TOMORROW
-            // =====================================
+        // ==========================================
+        // TOMORROW
+        // ==========================================
 
-            const tomorrow = new Date(
-                now.getFullYear(),
-                now.getMonth(),
-                now.getDate() + 1
-            );
+        const startOfTomorrow = new Date(
+            now.getFullYear(),
+            now.getMonth(),
+            now.getDate() + 1
+        );
 
-            const startOfTomorrow = new Date(
-                tomorrow.getFullYear(),
-                tomorrow.getMonth(),
-                tomorrow.getDate()
-            );
+        const startOfDayAfterTomorrow = new Date(
+            now.getFullYear(),
+            now.getMonth(),
+            now.getDate() + 2
+        );
 
-            const startOfDayAfterTomorrow = new Date(
-                tomorrow.getFullYear(),
-                tomorrow.getMonth(),
-                tomorrow.getDate() + 1
-            );
+        // ==========================================
+        // DEADLINE
+        // ==========================================
 
-            // =====================================
-            // FRIDAY
-            // =====================================
+        const deadline = new Date(
+            now.getFullYear(),
+            now.getMonth(),
+            now.getDate(),
+            23,
+            0,
+            0,
+            0
+        );
 
-            const isFriday =
-                tomorrow.getDay() === 5;
+        const deadlinePassed = now >= deadline;
 
-            // =====================================
-            // HOLIDAY
-            // =====================================
+        // ==========================================
+        // FRIDAY
+        // ==========================================
 
-            const holidayDate =
-                `${tomorrow.getFullYear()}-${String(
-                    tomorrow.getMonth() + 1
-                ).padStart(2, "0")}-${String(
-                    tomorrow.getDate()
-                ).padStart(2, "0")}`;
+        const isFriday =
+            startOfTomorrow.getDay() === 5;
 
-            const holiday =
-                await holidayCollection.findOne({
-                    date: holidayDate,
-                });
+        // ==========================================
+        // HOLIDAY
+        // ==========================================
 
-            const isHoliday =
-                isFriday || !!holiday;
+        const holidayDate =
+            `${startOfTomorrow.getFullYear()}-${String(
+                startOfTomorrow.getMonth() + 1
+            ).padStart(2, "0")}-${String(
+                startOfTomorrow.getDate()
+            ).padStart(2, "0")}`;
 
-            // =====================================
-            // FIND TOMORROW'S MEAL
-            // =====================================
-
-            const meal =
-                await mealCollection.findOne({
-                    email,
-                    date: {
-                        $gte: startOfTomorrow,
-                        $lt: startOfDayAfterTomorrow,
-                    },
-                });
-
-            res.send({
-                success: true,
-                meal: meal || null,
-                isHoliday,
-                isFriday,
-                holidayName:
-                    holiday?.name || "",
-                targetDate: startOfTomorrow,
-                deadlinePassed:
-                    now.getHours() >= 23,
+        const holiday =
+            await holidayCollection.findOne({
+                date: holidayDate,
             });
-        } catch (error) {
-            console.error(
-                "GET /meals/tomorrow ERROR:",
-                error
-            );
 
-            res.status(500).send({
-                success: false,
-                message:
-                    "Failed to get tomorrow's meal.",
+        const isHoliday =
+            isFriday || !!holiday;
+
+        // ==========================================
+        // FIND TOMORROW'S MEAL
+        // ==========================================
+
+        const meal =
+            await mealCollection.findOne({
+                email,
+                date: {
+                    $gte: startOfTomorrow,
+                    $lt: startOfDayAfterTomorrow,
+                },
             });
-        }
+
+        res.send({
+            success: true,
+
+            meal: meal || null,
+
+            isHoliday,
+            isFriday,
+
+            holidayName:
+                holiday?.name || "",
+
+            targetDate: startOfTomorrow,
+
+            deadlinePassed,
+
+            canChange:
+                !deadlinePassed && !isHoliday,
+        });
+    } catch (error) {
+        console.error(
+            "GET /meals/tomorrow ERROR:",
+            error
+        );
+
+        res.status(500).send({
+            success: false,
+            message:
+                "Failed to get tomorrow's meal.",
+        });
     }
-);
-
+});
 app.patch("/meals/off/:id", async (req, res) => {
     try {
         const { id } = req.params;
@@ -1078,21 +1084,89 @@ app.patch("/meals/off/:id", async (req, res) => {
 
         const now = new Date();
 
-        // =====================================
+        // ==========================================
         // 11:00 PM DEADLINE
-        // =====================================
+        // ==========================================
 
-        if (now.getHours() >= 23) {
+        const deadline = new Date(
+            now.getFullYear(),
+            now.getMonth(),
+            now.getDate(),
+            23,
+            0,
+            0,
+            0
+        );
+
+        if (now >= deadline) {
             return res.status(400).send({
                 success: false,
+                deadlinePassed: true,
                 message:
-                    "Meal change time is over. You can only manage tomorrow's meal before 11:00 PM.",
+                    "Today's meal change deadline has passed. You cannot change tomorrow's meal now.",
             });
         }
 
-        // =====================================
+        // ==========================================
+        // TOMORROW
+        // ==========================================
+
+        const startOfTomorrow = new Date(
+            now.getFullYear(),
+            now.getMonth(),
+            now.getDate() + 1
+        );
+
+        const startOfDayAfterTomorrow = new Date(
+            now.getFullYear(),
+            now.getMonth(),
+            now.getDate() + 2
+        );
+
+        // ==========================================
+        // FRIDAY
+        // ==========================================
+
+        if (startOfTomorrow.getDay() === 5) {
+            return res.status(400).send({
+                success: false,
+                isHoliday: true,
+                isFriday: true,
+                message:
+                    "Tomorrow is Friday. Meal is automatically OFF.",
+            });
+        }
+
+        // ==========================================
+        // ADMIN HOLIDAY
+        // ==========================================
+
+        const holidayDate =
+            `${startOfTomorrow.getFullYear()}-${String(
+                startOfTomorrow.getMonth() + 1
+            ).padStart(2, "0")}-${String(
+                startOfTomorrow.getDate()
+            ).padStart(2, "0")}`;
+
+        const holiday =
+            await holidayCollection.findOne({
+                date: holidayDate,
+            });
+
+        if (holiday) {
+            return res.status(400).send({
+                success: false,
+                isHoliday: true,
+                isFriday: false,
+                holidayName: holiday.name,
+                message:
+                    `${holiday.name} is a holiday. Tomorrow's meal is automatically OFF.`,
+            });
+        }
+
+        // ==========================================
         // FIND MEAL
-        // =====================================
+        // ==========================================
 
         const meal =
             await mealCollection.findOne({
@@ -1106,33 +1180,14 @@ app.patch("/meals/off/:id", async (req, res) => {
             });
         }
 
-        // =====================================
-        // CHECK MEAL IS FOR TOMORROW
-        // =====================================
+        // ==========================================
+        // ENSURE THIS IS TOMORROW'S MEAL
+        // ==========================================
 
-        const tomorrow = new Date(
-            now.getFullYear(),
-            now.getMonth(),
-            now.getDate() + 1
-        );
-
-        const startOfTomorrow = new Date(
-            tomorrow.getFullYear(),
-            tomorrow.getMonth(),
-            tomorrow.getDate()
-        );
-
-        const startOfDayAfterTomorrow = new Date(
-            tomorrow.getFullYear(),
-            tomorrow.getMonth(),
-            tomorrow.getDate() + 1
-        );
-
-        const isTomorrowMeal =
-            meal.date >= startOfTomorrow &&
-            meal.date < startOfDayAfterTomorrow;
-
-        if (!isTomorrowMeal) {
+        if (
+            meal.date < startOfTomorrow ||
+            meal.date >= startOfDayAfterTomorrow
+        ) {
             return res.status(400).send({
                 success: false,
                 message:
@@ -1140,21 +1195,22 @@ app.patch("/meals/off/:id", async (req, res) => {
             });
         }
 
-        // =====================================
+        // ==========================================
         // ALREADY OFF
-        // =====================================
+        // ==========================================
 
         if (meal.status === "off") {
             return res.send({
                 success: true,
                 message:
                     "Tomorrow's meal is already OFF.",
+                meal,
             });
         }
 
-        // =====================================
+        // ==========================================
         // TURN OFF
-        // =====================================
+        // ==========================================
 
         await mealCollection.updateOne(
             {
@@ -1168,10 +1224,16 @@ app.patch("/meals/off/:id", async (req, res) => {
             }
         );
 
+        const updatedMeal =
+            await mealCollection.findOne({
+                _id: new ObjectId(id),
+            });
+
         res.send({
             success: true,
             message:
                 "Tomorrow's meal turned OFF successfully.",
+            meal: updatedMeal,
         });
     } catch (error) {
         console.error(
@@ -1634,171 +1696,210 @@ app.patch("/meals/off/:id", async (req, res) => {
 
         // DASHBOARD
 
-        app.get(
-            "/dashboard/:email",
-            async (req, res) => {
-                try {
-                    const email =
-                        req.params.email;
+       app.get("/dashboard/:email", async (req, res) => {
+    try {
+        const email = req.params.email;
 
-                    const user =
-                        await userCollection.findOne({
-                            email,
-                        });
+        const user = await userCollection.findOne({
+            email,
+        });
 
-                    if (!user) {
-                        return res.status(404).send({
-                            success: false,
-                            message:
-                                "User not found.",
-                        });
-                    }
+        if (!user) {
+            return res.status(404).send({
+                success: false,
+                message: "User not found.",
+            });
+        }
 
-                    const now = new Date();
+        const now = new Date();
 
-                    const startOfDay =
-                        new Date(
-                            now.getFullYear(),
-                            now.getMonth(),
-                            now.getDate()
-                        );
+        // =========================
+        // TODAY
+        // =========================
 
-                    const startOfNextDay =
-                        new Date(
-                            now.getFullYear(),
-                            now.getMonth(),
-                            now.getDate() + 1
-                        );
-
-                    const startOfMonth =
-                        new Date(
-                            now.getFullYear(),
-                            now.getMonth(),
-                            1
-                        );
-
-                    const startOfNextMonth =
-                        new Date(
-                            now.getFullYear(),
-                            now.getMonth() + 1,
-                            1
-                        );
-
-                    const todayMeal =
-                        await mealCollection.findOne({
-                            email,
-                            date: {
-                                $gte: startOfDay,
-                                $lt: startOfNextDay,
-                            },
-                        });
-
-                    const monthlyMeals =
-                        await mealCollection
-                            .find({
-                                email,
-                                status: "on",
-                                date: {
-                                    $gte: startOfMonth,
-                                    $lt: startOfNextMonth,
-                                },
-                            })
-                            .sort({
-                                date: -1,
-                            })
-                            .toArray();
-
-                    const recentMeals =
-                        await mealCollection
-                            .find({
-                                email,
-                            })
-                            .sort({
-                                date: -1,
-                            })
-                            .limit(5)
-                            .toArray();
-
-                    const recentPayments =
-                        await paymentCollection
-                            .find({
-                                userEmail: email,
-                                status: "paid",
-                            })
-                            .sort({
-                                paymentDate: -1,
-                            })
-                            .limit(5)
-                            .toArray();
-
-                    const monthlyMealCount =
-                        monthlyMeals.length;
-
-                    const monthlyBill =
-                        monthlyMeals.reduce(
-                            (total, meal) =>
-                                total +
-                                Number(
-                                    meal.mealRate || 0
-                                ),
-                            0
-                        );
-
-                    const paymentResult =
-                        await paymentCollection
-                            .aggregate([
-                                {
-                                    $match: {
-                                        userEmail:
-                                            email,
-                                        status: "paid",
-                                    },
-                                },
-                                {
-                                    $group: {
-                                        _id: null,
-                                        totalPaid: {
-                                            $sum: "$amount",
-                                        },
-                                    },
-                                },
-                            ])
-                            .toArray();
-
-                    const totalPaid =
-                        paymentResult[0]
-                            ?.totalPaid || 0;
-
-                    const currentBalance =
-                        totalPaid -
-                        monthlyBill;
-
-                    res.send({
-                        success: true,
-                        user,
-                        todayMeal,
-                        monthlyMealCount,
-                        monthlyBill,
-                        totalPaid,
-                        currentBalance,
-                        recentMeals,
-                        recentPayments,
-                    });
-                } catch (error) {
-                    console.error(
-                        "GET /dashboard ERROR:",
-                        error
-                    );
-
-                    res.status(500).send({
-                        success: false,
-                        message:
-                            "Failed to load dashboard.",
-                    });
-                }
-            }
+        const startOfDay = new Date(
+            now.getFullYear(),
+            now.getMonth(),
+            now.getDate()
         );
 
+        const startOfNextDay = new Date(
+            now.getFullYear(),
+            now.getMonth(),
+            now.getDate() + 1
+        );
+
+        // =========================
+        // CURRENT MONTH
+        // =========================
+
+        const startOfMonth = new Date(
+            now.getFullYear(),
+            now.getMonth(),
+            1
+        );
+
+        const startOfNextMonth = new Date(
+            now.getFullYear(),
+            now.getMonth() + 1,
+            1
+        );
+
+        // =========================
+        // TODAY'S MEAL
+        // =========================
+
+        const todayMeal = await mealCollection.findOne({
+            email,
+            date: {
+                $gte: startOfDay,
+                $lt: startOfNextDay,
+            },
+        });
+
+        const todayMealStatus =
+            todayMeal?.status === "on"
+                ? "on"
+                : "off";
+
+        // =========================
+        // MONTHLY MEALS
+        // =========================
+
+        const monthlyMeals =
+            await mealCollection
+                .find({
+                    email,
+                    status: "on",
+                    date: {
+                        $gte: startOfMonth,
+                        $lt: startOfNextMonth,
+                    },
+                })
+                .sort({
+                    date: -1,
+                })
+                .toArray();
+
+        // =========================
+        // RECENT MEALS
+        // =========================
+
+        const recentMeals =
+            await mealCollection
+                .find({
+                    email,
+                    status: "on",
+                })
+                .sort({
+                    date: -1,
+                })
+                .limit(5)
+                .toArray();
+
+        // =========================
+        // RECENT PAYMENTS
+        // =========================
+
+        const recentPayments =
+            await paymentCollection
+                .find({
+                    userEmail: email,
+                    status: "paid",
+                })
+                .sort({
+                    paymentDate: -1,
+                })
+                .limit(5)
+                .toArray();
+
+        // =========================
+        // MONTHLY BILL
+        // =========================
+
+        const monthlyMealCount =
+            monthlyMeals.length;
+
+        const monthlyBill =
+            monthlyMeals.reduce(
+                (total, meal) =>
+                    total +
+                    Number(meal.mealRate || 0),
+                0
+            );
+
+        // =========================
+        // TOTAL PAID
+        // =========================
+
+        const paymentResult =
+            await paymentCollection
+                .aggregate([
+                    {
+                        $match: {
+                            userEmail: email,
+                            status: "paid",
+                        },
+                    },
+                    {
+                        $group: {
+                            _id: null,
+                            totalPaid: {
+                                $sum: "$amount",
+                            },
+                        },
+                    },
+                ])
+                .toArray();
+
+        const totalPaid =
+            paymentResult[0]?.totalPaid || 0;
+
+        // =========================
+        // CURRENT BALANCE
+        // =========================
+
+        const currentBalance =
+            totalPaid - monthlyBill;
+
+        // =========================
+        // RESPONSE
+        // =========================
+
+        res.send({
+            success: true,
+
+            user,
+
+            // Today's actual meal
+            todayMeal,
+            todayMealStatus,
+
+            // Monthly
+            monthlyMealCount,
+            monthlyBill,
+
+            // Payment
+            totalPaid,
+            currentBalance,
+
+            // Recent data
+            recentMeals,
+            recentPayments,
+        });
+    } catch (error) {
+        console.error(
+            "GET /dashboard ERROR:",
+            error
+        );
+
+        res.status(500).send({
+            success: false,
+            message: "Failed to load dashboard.",
+            error: error.message,
+        });
+    }
+});
         // HOLIDAYS
 
 // Get all holidays
