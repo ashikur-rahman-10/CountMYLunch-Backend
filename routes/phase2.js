@@ -373,8 +373,8 @@ function mountPhase2Routes({
                 }
 
                 const mealAccessEligible =
-                        newPaidTotal > 0 ||
-                        settings.securityDepositPolicy !== "required";
+                    depositStatus === "paid" ||
+                    settings.securityDepositPolicy !== "required";
 
                 const userUpdate = {
                     accountStatus: "approved",
@@ -1749,6 +1749,263 @@ function mountPhase2Routes({
                 res.status(500).send({
                     success: false,
                     message: "Failed to generate ledger export.",
+                });
+            }
+        }
+    );
+
+    // ============================================================
+    // ADMIN MEAL OVERRIDE (spec section 59: admin can correct meal
+    // records for exceptional cases. Every override is audit-logged.
+    // Unlike the user-facing meals/on and meals/off routes, this is
+    // NOT restricted to "tomorrow only" or the 11 PM deadline -- an
+    // admin can set any user's meal for any date, at any time,
+    // including today. Normal users can never reach these routes.
+    // ============================================================
+
+    // GET the raw meal record (if any) for a user on a specific date,
+    // plus Friday/holiday context so the admin UI can warn (not
+    // block) when the chosen date would never be countable in
+    // billing/reports.
+    app.get(
+        "/admin/meals/:email",
+        verifyFirebaseToken,
+        requireAdmin,
+        async (req, res) => {
+            try {
+                const email = req.params.email;
+                const dateParam = req.query.date;
+
+                if (!dateParam) {
+                    return res.status(400).send({
+                        success: false,
+                        message:
+                            "A date query parameter (YYYY-MM-DD) is required.",
+                    });
+                }
+
+                const targetDate = new Date(`${dateParam}T00:00:00`);
+
+                if (isNaN(targetDate.getTime())) {
+                    return res.status(400).send({
+                        success: false,
+                        message: "Invalid date.",
+                    });
+                }
+
+                const startOfDay =
+                    businessRules.getStartOfDay(targetDate);
+                const startOfNextDay =
+                    businessRules.getStartOfNextDay(targetDate);
+
+                const meal = await mealCollection.findOne({
+                    email,
+                    date: { $gte: startOfDay, $lt: startOfNextDay },
+                });
+
+                const holidayCheck = await businessRules.isHoliday(
+                    startOfDay
+                );
+
+                res.send({
+                    success: true,
+                    meal: meal || null,
+                    isFriday: holidayCheck.isFriday,
+                    isHoliday: holidayCheck.isHoliday,
+                    holidayName: holidayCheck.holidayName,
+                    date: startOfDay,
+                });
+            } catch (error) {
+                console.error("GET /admin/meals/:email ERROR:", error);
+                res.status(500).send({
+                    success: false,
+                    message: "Failed to load meal.",
+                });
+            }
+        }
+    );
+
+    // Set (create or overwrite) a user's meal status for any date --
+    // no deadline, no "tomorrow only" restriction. Friday/holiday
+    // dates are still allowed (an admin correction may legitimately
+    // need to touch one), but the response includes isFriday/
+    // isHoliday flags so the UI can warn that the date will still
+    // never be counted by getCountableMeals() in billing or reports --
+    // that exclusion rule is structural and applies regardless of who
+    // created the record.
+    app.post(
+        "/admin/meals/:email/set",
+        verifyFirebaseToken,
+        requireAdmin,
+        async (req, res) => {
+            try {
+                const email = req.params.email;
+                const { date: dateParam, status } = req.body;
+
+                if (!["on", "off"].includes(status)) {
+                    return res.status(400).send({
+                        success: false,
+                        message: "Status must be 'on' or 'off'.",
+                    });
+                }
+
+                if (!dateParam) {
+                    return res.status(400).send({
+                        success: false,
+                        message: "A date is required.",
+                    });
+                }
+
+                const targetDate = new Date(`${dateParam}T00:00:00`);
+
+                if (isNaN(targetDate.getTime())) {
+                    return res.status(400).send({
+                        success: false,
+                        message: "Invalid date.",
+                    });
+                }
+
+                const user = await userCollection.findOne({ email });
+
+                if (!user) {
+                    return res.status(404).send({
+                        success: false,
+                        message: "User not found.",
+                    });
+                }
+
+                const startOfDay =
+                    businessRules.getStartOfDay(targetDate);
+                const startOfNextDay =
+                    businessRules.getStartOfNextDay(targetDate);
+
+                const holidayCheck = await businessRules.isHoliday(
+                    startOfDay
+                );
+
+                const existingMeal = await mealCollection.findOne({
+                    email,
+                    date: { $gte: startOfDay, $lt: startOfNextDay },
+                });
+
+                let savedMeal;
+
+                if (existingMeal) {
+                    // Only the status changes -- the meal rate snapshot
+                    // taken when the record was first created is never
+                    // recalculated (spec section 13).
+                    await mealCollection.updateOne(
+                        { _id: existingMeal._id },
+                        {
+                            $set: {
+                                status,
+                                updatedAt: new Date(),
+                            },
+                        }
+                    );
+
+                    savedMeal = await mealCollection.findOne({
+                        _id: existingMeal._id,
+                    });
+                } else {
+                    let mealRate = 0;
+
+                    if (
+                        user.designationId &&
+                        ObjectId.isValid(user.designationId)
+                    ) {
+                        const designation =
+                            await designationCollection.findOne({
+                                _id: new ObjectId(user.designationId),
+                            });
+
+                        mealRate = Number(designation?.mealRate) || 0;
+                    }
+
+                    const newMeal = {
+                        email,
+                        userId: user._id,
+                        date: startOfDay,
+                        mealType: "Lunch",
+                        mealRate,
+                        designationId: user.designationId || null,
+                        status,
+                        setByAdmin: true,
+                        createdAt: new Date(),
+                        updatedAt: new Date(),
+                    };
+
+                    try {
+                        const result = await mealCollection.insertOne(
+                            newMeal
+                        );
+                        savedMeal = {
+                            ...newMeal,
+                            _id: result.insertedId,
+                        };
+                    } catch (insertError) {
+                        if (insertError.code === 11000) {
+                            // Race: someone else created this exact
+                            // record between our check and insert.
+                            // Fall back to updating it instead.
+                            const raceMeal = await mealCollection.findOne(
+                                {
+                                    email,
+                                    date: {
+                                        $gte: startOfDay,
+                                        $lt: startOfNextDay,
+                                    },
+                                }
+                            );
+
+                            await mealCollection.updateOne(
+                                { _id: raceMeal._id },
+                                {
+                                    $set: {
+                                        status,
+                                        updatedAt: new Date(),
+                                    },
+                                }
+                            );
+
+                            savedMeal = await mealCollection.findOne({
+                                _id: raceMeal._id,
+                            });
+                        } else {
+                            throw insertError;
+                        }
+                    }
+                }
+
+                await recordAudit({
+                    action: "admin_meal_override",
+                    entityType: "Meal",
+                    entityId: savedMeal._id,
+                    oldData: existingMeal
+                        ? { status: existingMeal.status }
+                        : null,
+                    newData: { email, date: dateParam, status },
+                    performedBy: req.decodedUser.email,
+                    req,
+                });
+
+                res.send({
+                    success: true,
+                    message: `Meal for ${email} on ${dateParam} set to ${status.toUpperCase()}.`,
+                    meal: savedMeal,
+                    isFriday: holidayCheck.isFriday,
+                    isHoliday: holidayCheck.isHoliday,
+                    holidayName: holidayCheck.holidayName,
+                });
+            } catch (error) {
+                console.error(
+                    "POST /admin/meals/:email/set ERROR:",
+                    error
+                );
+                res.status(500).send({
+                    success: false,
+                    message: "Failed to update meal.",
+                    error: error.message,
                 });
             }
         }
